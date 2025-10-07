@@ -1,0 +1,93 @@
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+import zipfile
+import os
+from pathlib import Path
+import shutil
+
+# -----------------------------
+# CONFIGURATION
+# -----------------------------
+ZIP_PATH = "/content/dentaldataset.zip"        # your uploaded zip of 135 images
+EXTRACT_DIR = "images"             # folder where images will be extracted
+OUTPUT_DIR = "output"              # folder for processed results
+
+# -----------------------------
+# 1. UNZIP IMAGES
+# -----------------------------
+if os.path.exists(EXTRACT_DIR):
+    shutil.rmtree(EXTRACT_DIR)
+os.makedirs(EXTRACT_DIR, exist_ok=True)
+
+print(f"Unzipping images from {ZIP_PATH} ...")
+with zipfile.ZipFile(ZIP_PATH, 'r') as zip_ref:
+    zip_ref.extractall(EXTRACT_DIR)
+print("Unzipping complete.\n")
+
+# -----------------------------
+# 2. PREPARE OUTPUT FOLDER
+# -----------------------------
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+# -----------------------------
+# 3. PROCESS EACH IMAGE
+# -----------------------------
+clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+
+for img_path in Path(EXTRACT_DIR).rglob("*.*"):
+    if not img_path.suffix.lower() in [".jpg", ".jpeg", ".png", ".tif"]:
+        continue
+
+    print(f"Processing: {img_path.name}")
+    image = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        print(f"⚠️  Skipped (could not read): {img_path}")
+        continue
+
+    # Step 1: Denoise slightly
+    blurred = cv2.medianBlur(image, 5)
+
+    # Step 2: Enhance contrast (CLAHE)
+    enhanced = clahe.apply(blurred)
+
+    # Step 3: Thresholding
+    _, thresh = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    # Step 4: Morphological cleanup
+    morph = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+
+    # Step 5: Find contours (largest = jaw)
+    contours, _ = cv2.findContours(morph, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        print(f"⚠️  No contour found for {img_path.name}, skipping.")
+        continue
+
+    largest_contour = max(contours, key=cv2.contourArea)
+    x, y, w, h = cv2.boundingRect(largest_contour)
+
+    # Add padding
+    pad = 40
+    x = max(0, x - pad)
+    y = max(0, y - pad)
+    w = min(image.shape[1] - x, w + 2 * pad)
+    h = min(image.shape[0] - y, h + 2 * pad)
+
+    # Step 6: Crop ROI (jaw)
+    jaw_roi = image[y:y + h, x:x + w]
+
+    # Step 7: Apply CLAHE again on ROI
+    clahe_roi = clahe.apply(jaw_roi)
+
+    # Step 8: Resize (optional)
+    desired_size = (512, 256)
+    resized_roi = cv2.resize(clahe_roi, desired_size)
+
+    # Step 9: Save results
+    base_name = img_path.stem
+    cv2.imwrite(os.path.join(OUTPUT_DIR, f"{base_name}_enhanced.jpg"), enhanced)
+    cv2.imwrite(os.path.join(OUTPUT_DIR, f"{base_name}_jaw_roi.jpg"), resized_roi)
+
+print("\n✅ Processing complete!")
+print(f"Processed images saved in '{OUTPUT_DIR}/'")
